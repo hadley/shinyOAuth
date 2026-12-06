@@ -1,3 +1,8 @@
+# These tests exercise JARM decryption semantics, not native-error process
+# isolation (covered by test-jwe-process-isolation.R), so decrypt in-process
+# to avoid paying for a fresh R process per encrypted response.
+withr::local_options(list(shinyOAuth.jwe_process_isolation = FALSE))
+
 for (response_mode in c("query.jwt", "form_post.jwt")) {
   for (inner_failure in c("signature", "unsigned")) {
     test_that(

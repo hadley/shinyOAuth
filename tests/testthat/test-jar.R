@@ -1,3 +1,8 @@
+# These tests exercise JAR/JWE semantics, not native-error process isolation
+# (covered by test-jwe-process-isolation.R), so decrypt in-process to avoid
+# paying for a fresh R process per encrypted payload.
+withr::local_options(list(shinyOAuth.jwe_process_isolation = FALSE))
+
 query_param_names <- function(url) {
   q <- sub("^[^?]*\\?", "", url)
   if (identical(q, url) || !nzchar(q)) {

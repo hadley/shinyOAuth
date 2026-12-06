@@ -982,22 +982,32 @@ jwe_compact_decrypt <- function(jwe, private_key) {
     arg_name = "request_object_encryption_private_key"
   )
   validate_jwe_rsa_key_strength(key, "compact JWE decryption key")
-  worker <- try(new_jwe_decryption_session(), silent = TRUE)
-  if (inherits(worker, "try-error")) {
-    err_parse(
-      "Compact JWE decryption failed",
-      context = list(compact_jwe_failure = "authenticated_decryption")
-    )
+  # Tests may disable process isolation to avoid paying for a fresh R process
+  # per decryption. Isolation remains the default everywhere else because
+  # in-process native errors can leak openssl allocations (see above).
+  isolate <- isTRUE(getOption("shinyOAuth.jwe_process_isolation", TRUE))
+  worker <- NULL
+  if (isolate) {
+    worker <- try(new_jwe_decryption_session(), silent = TRUE)
+    if (inherits(worker, "try-error")) {
+      err_parse(
+        "Compact JWE decryption failed",
+        context = list(compact_jwe_failure = "authenticated_decryption")
+      )
+    }
+    # This session is never shared or pooled, including after a native error.
+    on.exit(close_jwe_decryption_session(worker), add = TRUE)
   }
-  # This session is never shared or pooled, including after a native error.
-  on.exit(close_jwe_decryption_session(worker), add = TRUE)
+  run_native <- function(fun, args) {
+    if (!is.null(worker)) {
+      return(try(worker[["run"]](fun, args = args), silent = TRUE))
+    }
+    try(do.call(fun, args), silent = TRUE)
+  }
   cek_failed <- FALSE
-  cek_raw <- try(
-    worker[["run"]](
-      function(data, key) openssl::rsa_decrypt(data, key = key, oaep = TRUE),
-      args = list(data = parts[["encrypted_key_raw"]], key = key)
-    ),
-    silent = TRUE
+  cek_raw <- run_native(
+    function(data, key) openssl::rsa_decrypt(data, key = key, oaep = TRUE),
+    args = list(data = parts[["encrypted_key_raw"]], key = key)
   )
   if (inherits(cek_raw, "try-error")) {
     cek_failed <- TRUE
@@ -1023,16 +1033,13 @@ jwe_compact_decrypt <- function(jwe, private_key) {
     )
   }
 
-  plaintext_raw <- try(
-    worker[["run"]](
-      function(data, key, iv) openssl::aes_cbc_decrypt(data, key = key, iv = iv),
-      args = list(
-        data = parts[["ciphertext_raw"]],
-        key = key_parts[["enc_key"]],
-        iv = parts[["iv_raw"]]
-      )
-    ),
-    silent = TRUE
+  plaintext_raw <- run_native(
+    function(data, key, iv) openssl::aes_cbc_decrypt(data, key = key, iv = iv),
+    args = list(
+      data = parts[["ciphertext_raw"]],
+      key = key_parts[["enc_key"]],
+      iv = parts[["iv_raw"]]
+    )
   )
   if (inherits(plaintext_raw, "try-error")) {
     err_parse(
